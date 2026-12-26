@@ -13,7 +13,7 @@ jobs:
     timeout-minutes: 12
     steps:
       - uses: actions/checkout@v4
-      - run: python3 -m pip install Pillow requests
+      - run: python3 -m pip install Pillow requests instaloader
       - name: Read public posts from wooreenoon
         run: |
           python3 - <<'PY'
@@ -25,23 +25,21 @@ jobs:
           data=json.loads(path.read_text())
           posts=data['posts']
           known={p['id'] for p in posts}
-          r=requests.get('https://www.instagram.com/api/v1/users/web_profile_info/',params={'username':'wooreenoon'},headers={'X-IG-App-ID':'936619743392459','User-Agent':'Mozilla/5.0'},timeout=30)
-          print('Profile response',r.status_code,r.headers.get('content-type'))
-          r.raise_for_status()
-          user=r.json()['data']['user']
-          assert user['username']=='wooreenoon' and not user['is_private']
-          feed=user['edge_owner_to_timeline_media']
-          recent=[e['node'] for e in feed['edges']]
-          print('Profile count',feed['count'],'recent',len(recent),'archived',len(posts))
-          assert recent and len({n['shortcode'] for n in recent}&known)>=4, 'Check feed overlap before updating'
+          import instaloader, itertools
+          loader=instaloader.Instaloader(max_connection_attempts=1,request_timeout=30)
+          profile=instaloader.Profile.from_username(loader.context,'wooreenoon')
+          assert profile.username=='wooreenoon' and not profile.is_private
+          feed={'count':profile.mediacount}
+          recent=list(itertools.islice(profile.get_posts(),12))
+          print('Profile count',profile.mediacount,'recent',len(recent),'archived',len(posts))
+          assert len({p.shortcode for p in recent}&known)>=4, 'Check feed overlap before updating'
           for n in recent:
-              key=n['shortcode']
+              key=n.shortcode
               if key in known: continue
               assert re.fullmatch('[A-Za-z0-9_-]+',key)
               images=[]
-              children=n['edge_sidecar_to_children']['edges'] if n['__typename']=='GraphSidecar' else [{'node':n}]
-              for i,child in enumerate(children,1):
-                  url=child['node']['display_url']
+              urls=[c.display_url for c in n.get_sidecar_nodes()] if n.typename=='GraphSidecar' else [n.url]
+              for i,url in enumerate(urls,1):
                   u=urlsplit(url)
                   assert u.scheme=='https' and u.hostname.endswith(('.cdninstagram.com','.fbcdn.net'))
                   res=requests.get(url,allow_redirects=False,timeout=40)
@@ -52,9 +50,8 @@ jobs:
                   images.append(dest)
                   if i==1: ImageOps.fit(im,(160,160)).save(f'thumbs/{key}.jpg',quality=84)
               assert images
-              caption=n['edge_media_to_caption']['edges']
-              date=dt.datetime.fromtimestamp(n['taken_at_timestamp'],dt.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
-              posts.append(dict(id=key,date=date,caption=caption[0]['node']['text'] if caption else '',images=images,type=n['__typename']))
+              date=n.date_utc.strftime('%Y-%m-%dT%H:%M:%SZ')
+              posts.append(dict(id=key,date=date,caption=n.caption or '',images=images,type=n.typename))
               known.add(key)
               print('Added',key,len(images))
           assert len(posts)>=feed['count'], 'Missing entries outside the recent feed'
