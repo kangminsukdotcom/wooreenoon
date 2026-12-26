@@ -1,0 +1,25 @@
+name: Verify published archive
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          python3 - <<'PY'
+          import json,urllib.request,pathlib,time
+          base='https://kangminsukdotcom.github.io/wooreenoon/'
+          paths=['index.html','app.js','style.css','data.json']
+          posts=json.loads(pathlib.Path('data.json').read_bytes())['posts']
+          for p in sorted(posts,key=lambda p:p['date'],reverse=True)[:10]:
+              paths.extend(p['images'])
+              paths.append('thumbs/'+p['id']+'.jpg')
+          for path in paths:
+              with urllib.request.urlopen(base+path+'?verify='+str(time.time_ns()),timeout=30) as r:
+                  data=r.read()
+                  print(r.status,r.url,len(data))
+                  assert data==pathlib.Path(path).read_bytes(),path
+          print('Verified',len(posts),'entries and',len(paths)-4,'recent images')
+          PY
