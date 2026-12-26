@@ -72,6 +72,6 @@ jobs:
             git commit -m 'Archive new wooreenoon posts'
             git push
           fi
-          if ! curl -fsS 'https://kangminsukdotcom.github.io/wooreenoon/data.json?check='$(date +%s) | cmp -s data.json -; then
+          if ! curl -fsS 'https://wooreenoon.kangminsuk.com/data.json?check='$(date +%s) | cmp -s data.json -; then
             gh api --method POST repos/$GITHUB_REPOSITORY/pages/builds
           fi
