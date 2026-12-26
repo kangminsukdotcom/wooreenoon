@@ -1,0 +1,52 @@
+name: Preserve December entries
+on: workflow_dispatch
+permissions:
+  contents: write
+jobs:
+  import:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Copy missing public photos and captions
+        run: |
+          python3 - <<'PY'
+          import json,re,pathlib,urllib.request,time
+          P=pathlib.Path
+          def get(path):
+              for i in range(4):
+                  try:
+                      with urllib.request.urlopen('https://wooreenoon.kangminsuk.com/'+path,timeout=30) as r:
+                          return r.read()
+                  except Exception:
+                      if i==3: raise
+                      time.sleep(3)
+          old=json.loads(P('data.json').read_text())
+          new=json.loads(get('data.json'))
+          ids={p['id'] for p in old['posts']}
+          posts=new['posts']
+          assert len(posts)==len({p['id'] for p in posts})==728
+          assert ids <= {p['id'] for p in posts}
+          paths=set()
+          for p in posts:
+              key=p['id']
+              assert re.fullmatch('[A-Za-z0-9_-]+',key)
+              paths.add('thumbs/'+key+'.jpg')
+              for path in p['images']:
+                  assert re.fullmatch('media/[A-Za-z0-9_.-]+[.]jpg',path),path
+                  paths.add(path)
+          missing=[s for s in paths if not P(s).is_file()]
+          print(len(posts),len(paths),len(missing))
+          for s in sorted(missing):
+              b=get(s)
+              assert b.startswith(bytes.fromhex('ffd8ff')),s
+              P(s).write_bytes(b)
+          assert all(P(s).stat().st_size for s in paths)
+          old['posts']=posts
+          if 'meta' in old and 'meta' in new: old['meta']=new['meta']
+          P('data.json').write_text(json.dumps(old,ensure_ascii=False))
+          PY
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add data.json media thumbs
+          git diff --cached --stat
+          git commit -m 'Preserve all 728 entries through December 26' && git push
