@@ -1,0 +1,77 @@
+name: Daily Instagram archive
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '37 13 * * *' # 22:37 Asia/Seoul
+permissions:
+  contents: write
+  pages: write
+concurrency: wooreenoon-import
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 -m pip install Pillow requests
+      - name: Read public posts from wooreenoon
+        run: |
+          python3 - <<'PY'
+          import datetime as dt, io, json, re, requests
+          from pathlib import Path
+          from urllib.parse import urlsplit
+          from PIL import Image, ImageOps
+          path=Path('data.json')
+          data=json.loads(path.read_text())
+          posts=data['posts']
+          known={p['id'] for p in posts}
+          r=requests.get('https://www.instagram.com/api/v1/users/web_profile_info/',params={'username':'wooreenoon'},headers={'X-IG-App-ID':'936619743392459','User-Agent':'Mozilla/5.0'},timeout=30)
+          print('Profile response',r.status_code,r.headers.get('content-type'))
+          r.raise_for_status()
+          user=r.json()['data']['user']
+          assert user['username']=='wooreenoon' and not user['is_private']
+          feed=user['edge_owner_to_timeline_media']
+          recent=[e['node'] for e in feed['edges']]
+          print('Profile count',feed['count'],'recent',len(recent),'archived',len(posts))
+          assert recent and len({n['shortcode'] for n in recent}&known)>=4, 'Check feed overlap before updating'
+          for n in recent:
+              key=n['shortcode']
+              if key in known: continue
+              assert re.fullmatch('[A-Za-z0-9_-]+',key)
+              images=[]
+              children=n['edge_sidecar_to_children']['edges'] if n['__typename']=='GraphSidecar' else [{'node':n}]
+              for i,child in enumerate(children,1):
+                  url=child['node']['display_url']
+                  u=urlsplit(url)
+                  assert u.scheme=='https' and u.hostname.endswith(('.cdninstagram.com','.fbcdn.net'))
+                  res=requests.get(url,allow_redirects=False,timeout=40)
+                  assert res.status_code==200 and res.headers['Content-Type'].startswith('image/')
+                  im=ImageOps.exif_transpose(Image.open(io.BytesIO(res.content))).convert('RGB')
+                  dest=f'media/{key}-{i}.jpg'
+                  im.save(dest,quality=90,optimize=True)
+                  images.append(dest)
+                  if i==1: ImageOps.fit(im,(160,160)).save(f'thumbs/{key}.jpg',quality=84)
+              assert images
+              caption=n['edge_media_to_caption']['edges']
+              date=dt.datetime.fromtimestamp(n['taken_at_timestamp'],dt.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+              posts.append(dict(id=key,date=date,caption=caption[0]['node']['text'] if caption else '',images=images,type=n['__typename']))
+              known.add(key)
+              print('Added',key,len(images))
+          assert len(posts)>=feed['count'], 'Missing entries outside the recent feed'
+          data['status'].update(reported_posts=feed['count'],collected_posts=len(posts),images=sum(len(p['images']) for p in posts))
+          path.write_text(json.dumps(data,ensure_ascii=False))
+          PY
+      - name: Publish only after the whole import succeeds
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git add data.json media thumbs
+          if ! git diff --cached --quiet; then
+            git config user.name 'github-actions[bot]'
+            git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+            git commit -m 'Archive new wooreenoon posts'
+            git push
+          fi
+          if ! curl -fsS 'https://kangminsukdotcom.github.io/wooreenoon/data.json?check='$(date +%s) | cmp -s data.json -; then
+            gh api --method POST repos/$GITHUB_REPOSITORY/pages/builds
+          fi
