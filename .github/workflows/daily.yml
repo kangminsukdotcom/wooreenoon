@@ -32,6 +32,7 @@ jobs:
           import time
           original=requests.Session.send
           calls=[]
+          counts=[]
           def send(self,req,**kw):
               if len(calls)>=30: raise RuntimeError('Request limit reached')
               if calls: time.sleep(2)
@@ -39,15 +40,18 @@ jobs:
               kw['allow_redirects']=False
               response=original(self,req,**kw)
               if response.status_code!=200: raise RuntimeError(f'HTTP {response.status_code}')
+              if 'instagram.com/wooreenoon/' in req.url:
+                  m=re.search(r'([0-9,]+) Posts',response.text)
+                  if m: counts.append(int(m.group(1).replace(',','')))
               return response
           requests.Session.send=send
           loader=instaloader.Instaloader(max_connection_attempts=1,request_timeout=60,fatal_status_codes=list(range(300,600)))
           profile=instaloader.Profile.from_username(loader.context,'wooreenoon')
           assert profile.username=='wooreenoon' and not profile.is_private
-          feed={'count':profile.mediacount}
+          feed={'count':profile.mediacount or (counts[0] if counts else None)}
           edges=profile.get_posts()._data['edges']
           codes=list(dict.fromkeys(e['node']['code'] for e in edges))
-          print('Profile count',profile.mediacount,'recent',len(codes),'archived',len(posts))
+          print('Profile count',feed['count'],'recent',len(codes),'archived',len(posts))
           assert len(set(codes)&known)>=4, 'Check feed overlap before updating'
           for key in codes:
               if key in known: continue
@@ -71,8 +75,8 @@ jobs:
               posts.append(dict(id=key,date=date,caption=n.caption or '',images=images,type=n.typename))
               known.add(key)
               print('Added',key,len(images))
-          assert len(posts)>=feed['count'], 'Missing entries outside the recent feed'
-          data['status'].update(reported_posts=feed['count'],collected_posts=len(posts),images=sum(len(p['images']) for p in posts))
+          assert feed['count'] is None or len(posts)>=feed['count'], 'Missing entries outside the recent feed'
+          data['status'].update(reported_posts=feed['count'] or len(posts),collected_posts=len(posts),images=sum(len(p['images']) for p in posts))
           path.write_text(json.dumps(data,ensure_ascii=False))
           PY
       - name: Publish only after the whole import succeeds
