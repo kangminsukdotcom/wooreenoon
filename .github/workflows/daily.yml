@@ -1,6 +1,9 @@
 name: Daily Instagram archive
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/daily.yml']
   schedule:
     - cron: '37 13 * * *' # 22:37 Asia/Seoul
 permissions:
@@ -18,9 +21,10 @@ jobs:
           python-version: "3.12"
       - run: python3 -m pip install Pillow requests instaloader==4.16.1
       - name: Read public posts from wooreenoon
+        id: archive
         run: |
           python3 - <<'PY'
-          import datetime as dt, io, json, re, requests
+          import os, datetime as dt, io, json, re, requests
           from pathlib import Path
           from urllib.parse import urlsplit
           from PIL import Image, ImageOps
@@ -39,6 +43,16 @@ jobs:
               calls.append(1)
               kw['allow_redirects']=False
               response=original(self,req,**kw)
+              host=urlsplit(req.url).hostname or ''
+              if (host=='instagram.com' or host.endswith('.instagram.com')) and response.status_code in (302,429):
+                  reason=f'Instagram HTTP {response.status_code}. Import deferred until the next daily run. No changes published.'
+                  with open(os.environ['GITHUB_STEP_SUMMARY'],'a') as summary:
+                      print(reason,file=summary)
+                  # Keep manual failures and a weekly reminder visible if access stays blocked.
+                  if os.environ['GITHUB_EVENT_NAME']=='workflow_dispatch' or (os.environ['GITHUB_EVENT_NAME']=='schedule' and dt.datetime.now(dt.timezone(dt.timedelta(hours=9))).weekday()==0):
+                      raise RuntimeError(reason)
+                  print('::warning::'+reason)
+                  raise SystemExit(0)
               if response.status_code!=200: raise RuntimeError(f'HTTP {response.status_code}')
               if 'instagram.com/wooreenoon/' in req.url:
                   m=re.search(r'([0-9,]+) Posts',response.text)
@@ -78,8 +92,11 @@ jobs:
           assert feed['count'] is None or len(posts)>=feed['count'], 'Missing entries outside the recent feed'
           data['status'].update(reported_posts=feed['count'] or len(posts),collected_posts=len(posts),images=sum(len(p['images']) for p in posts))
           path.write_text(json.dumps(data,ensure_ascii=False))
+          with open(os.environ['GITHUB_OUTPUT'],'a') as output:
+              print('ready=true',file=output)
           PY
       - name: Publish only after the whole import succeeds
+        if: steps.archive.outputs.ready == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
